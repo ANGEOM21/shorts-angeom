@@ -23,7 +23,7 @@ const srv = http.createServer(async (q, r) => {
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
 const root = await mkdtemp(path.join(tmpdir(), 'yt-'));
-Object.assign(process.env, { TOKEN_URL: base + '/token', YT_API: base, VIDEOS_DIR: root, RETRY_MS: '1', YT_CLIENT_ID: '1-a.apps.googleusercontent.com\n', YT_CLIENT_SECRET: 'b', YT_REFRESH_TOKEN: 'c', YT_CHANNEL_ID: 'UC1' });
+Object.assign(process.env, { TOKEN_URL: base + '/token', YT_API: base, VIDEOS_DIR: root, RETRY_MS: '1', YT_CLIENT_ID: '123456789012-' + 'a'.repeat(32) + '.apps.googleusercontent.com\n', YT_CLIENT_SECRET: 'b', YT_REFRESH_TOKEN: 'c', YT_CHANNEL_ID: 'UC1' });
 delete process.env.GITHUB_STEP_SUMMARY;
 const { main, validate, checkKeys } = await import('../scripts/upload.mjs');
 const meta = { title: 'Tes', description: 'Halo', tags: ['AI'], privacy: 'private', madeForKids: false, usesAI: true };

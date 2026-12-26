@@ -30,6 +30,12 @@ export function checkKeys(e) {
   if (!id) bad.push('YT_CLIENT_ID kosong');
   else if (id.startsWith('GOCSPX-')) bad.push('YT_CLIENT_ID berisi Client Secret, kemungkinan tertukar');
   else if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) bad.push('YT_CLIENT_ID harus berupa ID saja dan berakhiran .apps.googleusercontent.com');
+  else {
+    const [, num, rand] = id.match(/^(\d+)-([\w-]+)\./) ?? [];
+    if (!num) bad.push('YT_CLIENT_ID harus diawali angka proyek lalu tanda -');
+    else if (rand.length !== 32 || /[^a-z0-9]/.test(rand)) bad.push(`YT_CLIENT_ID kelihatannya salah salin: bagian setelah tanda - ada ${rand.length} karakter${/[A-Z]/.test(rand) ? ' dan memuat huruf besar' : ''}, seharusnya 32 huruf kecil/angka`);
+    else console.log(`Bentuk YT_CLIENT_ID wajar (${num.length} angka + 32 karakter).`);
+  }
   if (!secret) bad.push('YT_CLIENT_SECRET kosong');
   else if (secret.endsWith('.apps.googleusercontent.com')) bad.push('YT_CLIENT_SECRET berisi Client ID, kemungkinan tertukar');
   else if (/[\s"'=:]/.test(secret)) bad.push('YT_CLIENT_SECRET mengandung spasi, kutip, = atau :');
