@@ -23,15 +23,31 @@ export function validate(m) {
   if (bad.length) throw new Error('meta.json salah: ' + bad.join('; '));
 }
 
+// Memeriksa bentuk kunci tanpa menampilkan isinya.
+export function checkKeys(e) {
+  const id = (e.YT_CLIENT_ID ?? '').trim(), secret = (e.YT_CLIENT_SECRET ?? '').trim(), refresh = (e.YT_REFRESH_TOKEN ?? '').trim();
+  const bad = [];
+  if (!id) bad.push('YT_CLIENT_ID kosong');
+  else if (id.startsWith('GOCSPX-')) bad.push('YT_CLIENT_ID berisi Client Secret, kemungkinan tertukar');
+  else if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) bad.push('YT_CLIENT_ID harus berupa ID saja dan berakhiran .apps.googleusercontent.com');
+  if (!secret) bad.push('YT_CLIENT_SECRET kosong');
+  else if (secret.endsWith('.apps.googleusercontent.com')) bad.push('YT_CLIENT_SECRET berisi Client ID, kemungkinan tertukar');
+  else if (/[\s"'=:]/.test(secret)) bad.push('YT_CLIENT_SECRET mengandung spasi, kutip, = atau :');
+  if (!refresh) bad.push('YT_REFRESH_TOKEN kosong');
+  else if (refresh.startsWith('ya29.')) bad.push('YT_REFRESH_TOKEN berisi Access token, bukan Refresh token');
+  else if (refresh.startsWith('4/')) bad.push('YT_REFRESH_TOKEN berisi Authorization code, bukan Refresh token');
+  else if (/[\s"'=:]/.test(refresh)) bad.push('YT_REFRESH_TOKEN mengandung spasi, kutip, = atau :');
+  if (bad.length) throw new Error('Secret salah: ' + bad.join('; '));
+  return { client_id: id, client_secret: secret, refresh_token: refresh };
+}
+
 async function token() {
-  for (const k of ['YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'YT_REFRESH_TOKEN', 'YT_CHANNEL_ID']) if (!env[k]) throw new Error(`Secret ${k} belum diisi`);
-  const r = await fetch(TOKEN_URL, { method: 'POST', body: new URLSearchParams({
-    client_id: env.YT_CLIENT_ID, client_secret: env.YT_CLIENT_SECRET,
-    refresh_token: env.YT_REFRESH_TOKEN, grant_type: 'refresh_token' }) });
+  if (!env.YT_CHANNEL_ID) throw new Error('YT_CHANNEL_ID kosong');
+  const r = await fetch(TOKEN_URL, { method: 'POST', body: new URLSearchParams({ ...checkKeys(env), grant_type: 'refresh_token' }) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error === 'invalid_grant'
-    ? 'Izin Google kedaluwarsa atau dicabut. Pastikan status aplikasi "In production", lalu jalankan node scripts/auth.mjs lagi.'
-    : `Token gagal: ${j.error ?? r.status}`);
+    ? 'Refresh token ditolak: kedaluwarsa, dicabut, atau bukan dari client ini. Ambil ulang tokennya.'
+    : `Google menolak: ${j.error ?? r.status} - ${j.error_description ?? 'tanpa keterangan'}`);
   return j.access_token;
 }
 

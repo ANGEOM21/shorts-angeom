@@ -23,9 +23,9 @@ const srv = http.createServer(async (q, r) => {
 await new Promise((r) => srv.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
 const root = await mkdtemp(path.join(tmpdir(), 'yt-'));
-Object.assign(process.env, { TOKEN_URL: base + '/token', YT_API: base, VIDEOS_DIR: root, RETRY_MS: '1', YT_CLIENT_ID: 'a', YT_CLIENT_SECRET: 'b', YT_REFRESH_TOKEN: 'c', YT_CHANNEL_ID: 'UC1' });
+Object.assign(process.env, { TOKEN_URL: base + '/token', YT_API: base, VIDEOS_DIR: root, RETRY_MS: '1', YT_CLIENT_ID: '1-a.apps.googleusercontent.com\n', YT_CLIENT_SECRET: 'b', YT_REFRESH_TOKEN: 'c', YT_CHANNEL_ID: 'UC1' });
 delete process.env.GITHUB_STEP_SUMMARY;
-const { main, validate } = await import('../scripts/upload.mjs');
+const { main, validate, checkKeys } = await import('../scripts/upload.mjs');
 const meta = { title: 'Tes', description: 'Halo', tags: ['AI'], privacy: 'private', madeForKids: false, usesAI: true };
 const video = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251));
 const add = async (n, m) => { await mkdir(path.join(root, n)); await writeFile(path.join(root, n, 'meta.json'), JSON.stringify(m)); await writeFile(path.join(root, n, 'video.mp4'), video); };
@@ -42,3 +42,7 @@ test('dijalankan ulang tidak upload dua kali', async () => { const n = S.session
 test('judul yang sudah ada di channel dilewati', async () => { const n = S.sessions; S.titles = ['Dobel']; await add('b', { ...meta, title: 'Dobel' }); await main(); assert.equal(S.sessions, n); assert.equal((await res('b')).videoId, 'lama'); });
 test('channel salah langsung berhenti', async () => { const n = S.sessions; S.channel = 'UC2'; await add('c', { ...meta, title: 'Lain' }); await assert.rejects(main, /bukan untuk channel/); assert.equal(S.sessions, n); });
 test('meta tanpa pernyataan anak/AI ditolak', () => { assert.throws(() => validate({ title: 'x', privacy: 'public' }), /madeForKids.*usesAI/); });
+test('kunci tertukar atau salah jenis dikenali tanpa membocorkan isi', () => {
+  assert.throws(() => checkKeys({ YT_CLIENT_ID: 'GOCSPX-rahasia', YT_CLIENT_SECRET: '1-a.apps.googleusercontent.com', YT_REFRESH_TOKEN: 'ya29.rahasia' }),
+    (e) => /tertukar.*tertukar.*Access token/.test(e.message) && !e.message.includes('rahasia'));
+});
