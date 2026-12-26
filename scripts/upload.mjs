@@ -1,0 +1,107 @@
+// Mengunggah setiap folder videos/<nama>/ yang punya meta.json tapi belum punya result.json.
+import { readdir, readFile, writeFile, stat, access } from 'node:fs/promises';
+import path from 'node:path';
+
+const env = process.env;
+const TOKEN_URL = env.TOKEN_URL ?? 'https://oauth2.googleapis.com/token';
+const API = env.YT_API ?? 'https://www.googleapis.com';
+const ROOT = env.VIDEOS_DIR ?? 'videos';
+const RETRY_MS = Number(env.RETRY_MS ?? 3000);
+
+const exists = (p) => access(p).then(() => true, () => false);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function validate(m) {
+  const bad = [];
+  if (typeof m.title !== 'string' || !m.title.trim() || [...m.title].length > 100) bad.push('title wajib, maksimal 100 karakter');
+  if (/[<>]/.test((m.title ?? '') + (m.description ?? ''))) bad.push('title/description tidak boleh memakai < atau >');
+  if (Buffer.byteLength(m.description ?? '') > 5000) bad.push('description maksimal 5000 byte');
+  if (!['private', 'unlisted', 'public'].includes(m.privacy)) bad.push('privacy harus private, unlisted, atau public');
+  if (typeof m.madeForKids !== 'boolean') bad.push('madeForKids wajib true/false');
+  if (typeof m.usesAI !== 'boolean') bad.push('usesAI wajib true/false');
+  if (m.publishAt && (m.privacy !== 'private' || !(Date.parse(m.publishAt) > Date.now()))) bad.push('publishAt harus waktu mendatang dan privacy private');
+  if (bad.length) throw new Error('meta.json salah: ' + bad.join('; '));
+}
+
+async function token() {
+  for (const k of ['YT_CLIENT_ID', 'YT_CLIENT_SECRET', 'YT_REFRESH_TOKEN', 'YT_CHANNEL_ID']) if (!env[k]) throw new Error(`Secret ${k} belum diisi`);
+  const r = await fetch(TOKEN_URL, { method: 'POST', body: new URLSearchParams({
+    client_id: env.YT_CLIENT_ID, client_secret: env.YT_CLIENT_SECRET,
+    refresh_token: env.YT_REFRESH_TOKEN, grant_type: 'refresh_token' }) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error === 'invalid_grant'
+    ? 'Izin Google kedaluwarsa atau dicabut. Pastikan status aplikasi "In production", lalu jalankan node scripts/auth.mjs lagi.'
+    : `Token gagal: ${j.error ?? r.status}`);
+  return j.access_token;
+}
+
+async function api(tok, url) {
+  const r = await fetch(API + url, { headers: { authorization: `Bearer ${tok}` } });
+  if (!r.ok) throw new Error(`YouTube menjawab ${r.status}: ${(await r.text()).slice(0, 400)}`);
+  return r.json();
+}
+
+// Kalau upload sukses tapi catatannya gagal tersimpan, jangan unggah dua kali.
+async function findExisting(tok, title) {
+  const ch = (await api(tok, '/youtube/v3/channels?part=contentDetails&mine=true')).items?.[0];
+  if (ch?.id !== env.YT_CHANNEL_ID) throw new Error('Token ini bukan untuk channel yang didaftarkan. Berhenti.');
+  const list = await api(tok, `/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${ch.contentDetails.relatedPlaylists.uploads}`);
+  return list.items?.find((i) => i.snippet.title === title)?.snippet.resourceId.videoId;
+}
+
+async function upload(tok, file, m) {
+  const size = (await stat(file)).size;
+  const auth = { authorization: `Bearer ${tok}` };
+  const start = await fetch(`${API}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`, {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'video/mp4', 'x-upload-content-length': String(size) },
+    body: JSON.stringify({
+      snippet: { title: m.title, description: m.description ?? '', tags: m.tags ?? [], categoryId: m.categoryId ?? '28', defaultLanguage: 'id', defaultAudioLanguage: 'id' },
+      status: { privacyStatus: m.privacy, selfDeclaredMadeForKids: m.madeForKids, containsSyntheticMedia: m.usesAI, ...(m.publishAt && { publishAt: m.publishAt }) },
+    }),
+  });
+  if (!start.ok) throw new Error(`Upload ditolak (${start.status}): ${(await start.text()).slice(0, 600)}`);
+  const session = start.headers.get('location');
+  const data = await readFile(file);
+  let from = 0;
+  for (let n = 0; n < 6; n++) {
+    try {
+      const r = await fetch(session, { method: 'PUT', headers: { ...auth, 'content-range': `bytes ${from}-${size - 1}/${size}` }, body: data.subarray(from) });
+      if (r.ok) return await r.json();
+      if (r.status < 500 && r.status !== 308) throw Object.assign(new Error(`Upload gagal (${r.status}): ${(await r.text()).slice(0, 600)}`), { fatal: true });
+    } catch (e) { if (e.fatal) throw e; }
+    await wait(RETRY_MS * 2 ** n);
+    const q = await fetch(session, { method: 'PUT', headers: { ...auth, 'content-range': `bytes */${size}` } }).catch(() => null);
+    if (q?.ok) return await q.json();
+    if (q?.status === 308) from = Number(q.headers.get('range')?.split('-')[1] ?? -1) + 1;
+  }
+  throw new Error('Upload gagal setelah 6 percobaan.');
+}
+
+export async function main() {
+  const todo = [];
+  for (const d of await readdir(ROOT, { withFileTypes: true })) {
+    const dir = path.join(ROOT, d.name);
+    if (d.isDirectory() && (await exists(path.join(dir, 'meta.json'))) && !(await exists(path.join(dir, 'result.json')))) todo.push(dir);
+  }
+  if (!todo.length) return console.log('Tidak ada video baru.');
+  const jobs = [];
+  for (const dir of todo.sort()) {
+    const meta = JSON.parse(await readFile(path.join(dir, 'meta.json'), 'utf8'));
+    validate(meta);
+    await stat(path.join(dir, 'video.mp4'));
+    jobs.push([dir, meta]);
+  }
+  const tok = await token();
+  for (const [dir, meta] of jobs) {
+    let id = await findExisting(tok, meta.title);
+    if (id) console.log(`Sudah ada di channel, dilewati: ${meta.title}`);
+    else id = (await upload(tok, path.join(dir, 'video.mp4'), meta)).id;
+    const result = { videoId: id, url: `https://youtube.com/shorts/${id}`, privacy: meta.privacy, at: new Date().toISOString() };
+    await writeFile(path.join(dir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
+    console.log(`${meta.title}\n${result.url} (${meta.privacy})`);
+    if (env.GITHUB_STEP_SUMMARY) await writeFile(env.GITHUB_STEP_SUMMARY, `- [${meta.title}](${result.url}) (${meta.privacy})\n`, { flag: 'a' });
+  }
+}
+
+if (process.argv[1] && import.meta.url.endsWith(path.basename(process.argv[1]))) main().catch((e) => { console.error(e.message); process.exit(1); });

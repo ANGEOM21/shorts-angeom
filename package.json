@@ -1,0 +1,10 @@
+{
+  "name": "shorts-angeom",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "auth": "node scripts/auth.mjs",
+    "test": "node --test test/upload.test.mjs"
+  }
+}
