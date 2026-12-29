@@ -1,5 +1,6 @@
 // Mengunggah setiap folder videos/<nama>/ yang punya meta.json tapi belum punya result.json.
-import { readdir, readFile, writeFile, stat, access } from 'node:fs/promises';
+import { readdir, readFile, writeFile, appendFile, unlink, stat, access } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 const env = process.env;
@@ -57,6 +58,24 @@ async function token() {
   return j.access_token;
 }
 
+// Video besar dipecah di cabang lain repo ini, lalu disambung di sini dan dicek utuh.
+const PART = /^https:\/\/raw\.githubusercontent\.com\/ANGEOM21\/shorts-angeom\/file-video-[\w-]+\/p\d{2}$/;
+export async function gabung(dir, m) {
+  const file = path.join(dir, 'video.mp4');
+  if (!m.videoParts.every((u) => PART.test(u))) throw new Error('videoParts harus dari cabang file-video-* repo ini');
+  await writeFile(file, '');
+  const hash = createHash('sha256');
+  for (const u of m.videoParts) {
+    const r = await fetch(u);
+    if (!r.ok) throw new Error(`Potongan video gagal diambil (${r.status}): ${u}`);
+    const b = Buffer.from(await r.arrayBuffer());
+    hash.update(b);
+    await appendFile(file, b);
+  }
+  if (hash.digest('hex') !== m.videoSha256) throw new Error('Video hasil sambungan tidak utuh.');
+  console.log(`Video disambung dari ${m.videoParts.length} potongan.`);
+}
+
 async function api(tok, url) {
   const r = await fetch(API + url, { headers: { authorization: `Bearer ${tok}` } });
   if (!r.ok) throw new Error(`YouTube menjawab ${r.status}: ${(await r.text()).slice(0, 400)}`);
@@ -111,6 +130,7 @@ export async function main() {
   for (const dir of todo.sort()) {
     const meta = JSON.parse(await readFile(path.join(dir, 'meta.json'), 'utf8'));
     validate(meta);
+    if (meta.videoParts) await gabung(dir, meta);
     await stat(path.join(dir, 'video.mp4'));
     jobs.push([dir, meta]);
   }
@@ -119,7 +139,8 @@ export async function main() {
     let id = await findExisting(tok, meta.title);
     if (id) console.log(`Sudah ada di channel, dilewati: ${meta.title}`);
     else id = (await upload(tok, path.join(dir, 'video.mp4'), meta)).id;
-    const result = { videoId: id, url: `https://youtube.com/shorts/${id}`, privacy: meta.privacy, at: new Date().toISOString() };
+    const result = { videoId: id, url: meta.videoParts ? `https://youtu.be/${id}` : `https://youtube.com/shorts/${id}`, privacy: meta.privacy, at: new Date().toISOString() };
+    if (meta.videoParts) await unlink(path.join(dir, 'video.mp4')); // file besar jangan ikut tersimpan ke repo
     await writeFile(path.join(dir, 'result.json'), JSON.stringify(result, null, 2) + '\n');
     console.log(`${meta.title}\n${result.url} (${meta.privacy})`);
     if (env.GITHUB_STEP_SUMMARY) await writeFile(env.GITHUB_STEP_SUMMARY, `- [${meta.title}](${result.url}) (${meta.privacy})\n`, { flag: 'a' });
